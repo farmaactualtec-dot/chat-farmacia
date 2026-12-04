@@ -52,13 +52,21 @@ _cliente = None
 def cliente():
     global _cliente
     if _cliente is None:
-        _cliente = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+        _cliente = genai.Client(
+            api_key=os.environ["GEMINI_API_KEY"],
+            http_options=types.HttpOptions(timeout=25_000, retry_options=types.HttpRetryOptions(attempts=1)),
+        )
     return _cliente
 
 
+_modelos_cache = []
+
+
 def modelos_disponibles():
-    """Modelos de la clave que sirven para generar texto."""
-    out = []
+    """Modelos de la clave que sirven para generar texto (se consulta una sola vez)."""
+    if _modelos_cache:
+        return _modelos_cache
+    out = _modelos_cache
     for m in cliente().models.list():
         metodos = getattr(m, "supported_actions", None) or getattr(m, "supported_generation_methods", None) or []
         if not metodos or "generateContent" in metodos:
