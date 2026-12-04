@@ -54,7 +54,7 @@ def cliente():
     if _cliente is None:
         _cliente = genai.Client(
             api_key=os.environ["GEMINI_API_KEY"],
-            http_options=types.HttpOptions(timeout=25_000, retry_options=types.HttpRetryOptions(attempts=1)),
+            http_options=types.HttpOptions(timeout=18_000, retry_options=types.HttpRetryOptions(attempts=1)),
         )
     return _cliente
 
@@ -107,7 +107,7 @@ def generar(contenidos):
         except Exception as e:
             codigo = getattr(e, "code", None) or getattr(e, "status_code", None)
             texto = str(e)
-            if codigo in (503, 429) or "UNAVAILABLE" in texto or "RESOURCE_EXHAUSTED" in texto or "high demand" in texto:
+            if codigo in (503, 429, 504) or any(k in texto for k in ("UNAVAILABLE", "RESOURCE_EXHAUSTED", "high demand", "DEADLINE_EXCEEDED", "timed out", "Timeout")):
                 log.warning("Modelo %s saturado (%s); probando respaldo", m, codigo)
                 ultimo = e
                 continue
@@ -302,7 +302,7 @@ def salud():
 @app.get("/diagnostico")
 def diagnostico():
     """Prueba cada pieza por separado y dice cuál falla (sin exponer la clave)."""
-    out = {"clave_configurada": bool(os.environ.get("GEMINI_API_KEY"))}
+    out = {"clave_configurada": bool(os.environ.get("GEMINI_API_KEY")), "respaldos": RESPALDOS}
     try:
         out["modelos_disponibles"] = modelos_disponibles()[:40]
         out["modelo"] = elegir_modelo()
@@ -317,7 +317,6 @@ def diagnostico():
     try:
         r = generar([types.Content(role="user", parts=[types.Part.from_text(text="Responde solo: OK")])])
         out["gemini"] = {"ok": True, "respuesta": (r.text or "")[:50], "modelo_usado": getattr(r, "model_version", None)}
-        out["respaldos"] = RESPALDOS
     except Exception as e:
         out["gemini"] = {"ok": False, "error": f"{type(e).__name__}: {str(e)[:400]}"}
     return out
