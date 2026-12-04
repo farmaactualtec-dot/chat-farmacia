@@ -234,7 +234,24 @@ def demo():
 
 @app.get("/salud")
 def salud():
-    return {"ok": True, "modelo": MODELO}
+    return {"ok": True, "modelo": MODELO, "clave_configurada": bool(os.environ.get("GEMINI_API_KEY"))}
+
+
+@app.get("/diagnostico")
+def diagnostico():
+    """Prueba cada pieza por separado y dice cuál falla (sin exponer la clave)."""
+    out = {"modelo": MODELO, "clave_configurada": bool(os.environ.get("GEMINI_API_KEY"))}
+    try:
+        res = tienda.buscar("atamel", limite=2)
+        out["web"] = {"ok": True, "total": res["total"], "primero": (res["productos"] or [{}])[0].get("nombre")}
+    except Exception as e:
+        out["web"] = {"ok": False, "error": f"{type(e).__name__}: {str(e)[:200]}"}
+    try:
+        r = cliente().models.generate_content(model=MODELO, contents="Responde solo: OK")
+        out["gemini"] = {"ok": True, "respuesta": (r.text or "")[:50]}
+    except Exception as e:
+        out["gemini"] = {"ok": False, "error": f"{type(e).__name__}: {str(e)[:400]}"}
+    return out
 
 
 if __name__ == "__main__":
