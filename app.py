@@ -27,7 +27,8 @@ from prompt import INSTRUCCIONES
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("chat")
 
-MODELO = os.environ.get("GEMINI_MODEL", "gemini-flash-latest")
+MODELO_PREFERIDO = os.environ.get("GEMINI_MODEL", "")  # vacío = elegir solo el Flash más nuevo disponible
+MODELO = MODELO_PREFERIDO or "auto"
 MAX_TURNOS = 12            # mensajes de historial que se envían a Gemini
 MAX_CARACTERES = 600       # por mensaje del cliente
 MAX_IMAGEN_BYTES = 4 * 1024 * 1024
@@ -53,6 +54,35 @@ def cliente():
     if _cliente is None:
         _cliente = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
     return _cliente
+
+
+def modelos_disponibles():
+    """Modelos de la clave que sirven para generar texto."""
+    out = []
+    for m in cliente().models.list():
+        metodos = getattr(m, "supported_actions", None) or getattr(m, "supported_generation_methods", None) or []
+        if not metodos or "generateContent" in metodos:
+            out.append((m.name or "").replace("models/", ""))
+    return out
+
+
+def elegir_modelo():
+    """El Flash estable más nuevo (sin 'lite', 'preview', 'exp', 'tts', 'image')."""
+    global MODELO
+    if MODELO_PREFERIDO:
+        MODELO = MODELO_PREFERIDO
+        return MODELO
+    nombres = modelos_disponibles()
+
+    def version(n):
+        m = re.search(r"gemini-(\d+)(?:\.(\d+))?-flash", n)
+        return (int(m.group(1)), int(m.group(2) or 0)) if m else (0, 0)
+
+    candidatos = [n for n in nombres if "flash" in n and not re.search(r"lite|preview|exp|tts|image|audio|live|8b|thinking", n)]
+    candidatos.sort(key=version, reverse=True)
+    MODELO = candidatos[0] if candidatos else (next((n for n in nombres if "flash" in n), None) or nombres[0])
+    log.info("Modelo elegido: %s (de %d disponibles)", MODELO, len(nombres))
+    return MODELO
 
 
 # ---------- Herramientas que Gemini puede usar ----------
@@ -131,6 +161,8 @@ def conversar(mensajes):
 
     vistos = {}
     busquedas = []  # (término, total) de cada búsqueda hecha
+    if MODELO == "auto":
+        elegir_modelo()
     for _ in range(MAX_PASOS_HERRAMIENTAS + 1):
         resp = cliente().models.generate_content(model=MODELO, contents=contenidos, config=CONFIG)
         llamadas = resp.function_calls or []
@@ -240,7 +272,13 @@ def salud():
 @app.get("/diagnostico")
 def diagnostico():
     """Prueba cada pieza por separado y dice cuál falla (sin exponer la clave)."""
-    out = {"modelo": MODELO, "clave_configurada": bool(os.environ.get("GEMINI_API_KEY"))}
+    out = {"clave_configurada": bool(os.environ.get("GEMINI_API_KEY"))}
+    try:
+        out["modelos_disponibles"] = modelos_disponibles()[:40]
+        out["modelo"] = elegir_modelo()
+    except Exception as e:
+        out["modelos_error"] = f"{type(e).__name__}: {str(e)[:300]}"
+        out["modelo"] = MODELO
     try:
         res = tienda.buscar("atamel", limite=2)
         out["web"] = {"ok": True, "total": res["total"], "primero": (res["productos"] or [{}])[0].get("nombre")}
