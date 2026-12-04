@@ -1,0 +1,241 @@
+"""Chat de Tu Farmacia Actual con Gemini que consulta la web tufarmaciaactual.com.
+
+Rutas:
+  POST /api/chat   {"mensajes": [{"rol": "usuario"|"asistente", "texto": "...", "imagen": "data:image/jpeg;base64,..."}]}
+                   (imagen opcional, solo en mensajes del usuario; máx. 4 MB)
+                   -> {"respuesta": "...", "productos": [...hasta 6...], "mas": {"total": N, "url": "..."} | null}
+  GET  /widget.js  el botón flotante + ventana de chat para pegar en la web
+  GET  /           página de prueba con el widget
+  GET  /salud      chequeo para Railway
+"""
+import base64
+import logging
+import os
+import re
+import time
+from urllib.parse import quote
+from collections import defaultdict, deque
+
+from flask import Flask, jsonify, request, send_from_directory
+from flask_cors import CORS
+from google import genai
+from google.genai import types
+
+import tienda
+from prompt import INSTRUCCIONES
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+log = logging.getLogger("chat")
+
+MODELO = os.environ.get("GEMINI_MODEL", "gemini-flash-latest")
+MAX_TURNOS = 12            # mensajes de historial que se envían a Gemini
+MAX_CARACTERES = 600       # por mensaje del cliente
+MAX_IMAGEN_BYTES = 4 * 1024 * 1024
+TIPOS_IMAGEN = {"image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"}
+MAX_PASOS_HERRAMIENTAS = 4
+MAX_TARJETAS = 6           # tarjetas de producto que se muestran en el chat
+LIMITE_POR_IP = int(os.environ.get("LIMITE_MENSAJES_10MIN", "25"))
+
+ORIGENES = [o.strip() for o in os.environ.get(
+    "ALLOWED_ORIGINS",
+    "https://www.tufarmaciaactual.com,https://tufarmaciaactual.com",
+).split(",") if o.strip()]
+
+app = Flask(__name__, static_folder="static")
+app.config["MAX_CONTENT_LENGTH"] = 6 * 1024 * 1024
+CORS(app, resources={r"/api/*": {"origins": ORIGENES}})
+
+_cliente = None
+
+
+def cliente():
+    global _cliente
+    if _cliente is None:
+        _cliente = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+    return _cliente
+
+
+# ---------- Herramientas que Gemini puede usar ----------
+HERRAMIENTAS = [types.Tool(function_declarations=[
+    types.FunctionDeclaration(
+        name="buscar_productos",
+        description=("Busca productos publicados en la tienda en línea tufarmaciaactual.com. "
+                     "Devuelve nombre, precio en Bs y US$, categoría, principio activo, si requiere récipe y enlace. "
+                     "Usar con un nombre comercial, principio activo o palabra clave corta. "
+                     "Si la marca exacta no aparece, buscar por el principio activo para ofrecer equivalentes."),
+        parameters=types.Schema(
+            type="OBJECT",
+            properties={"termino": types.Schema(type="STRING", description="Texto a buscar, p. ej. 'losartan' o 'atamel'")},
+            required=["termino"],
+        ),
+    ),
+    types.FunctionDeclaration(
+        name="ver_producto",
+        description="Lee la ficha completa de un producto de la web (descripción, principio activo, precio, categoría).",
+        parameters=types.Schema(
+            type="OBJECT",
+            properties={"url": types.Schema(type="STRING", description="Enlace del producto devuelto por buscar_productos")},
+            required=["url"],
+        ),
+    ),
+])]
+
+CONFIG = types.GenerateContentConfig(
+    system_instruction=INSTRUCCIONES,
+    tools=HERRAMIENTAS,
+    temperature=0.3,
+    max_output_tokens=800,
+    automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+)
+
+
+def ejecutar(nombre, args, vistos, busquedas):
+    """Corre una herramienta y guarda los productos para mostrarlos como tarjetas."""
+    try:
+        if nombre == "buscar_productos":
+            res = tienda.buscar(str(args.get("termino", "")))
+            busquedas.append((res["termino"], res["total"]))
+            for p in res["productos"]:
+                vistos.setdefault(p["url"], p)
+            # A Gemini le basta un resumen; las fotos van directo al widget
+            return {"total": res["total"], "productos": [
+                {k: p.get(k) for k in ("nombre", "url", "precio_usd", "precio_bs", "precio_antes_bs",
+                                       "categorias", "principio_activo", "requiere_recipe")}
+                for p in res["productos"]
+            ]}
+        if nombre == "ver_producto":
+            return tienda.ficha(str(args.get("url", "")))
+        return {"error": f"Herramienta desconocida: {nombre}"}
+    except Exception as e:  # la web caída no debe tumbar el chat
+        log.warning("Herramienta %s falló: %s", nombre, e)
+        return {"error": "No se pudo consultar la web en este momento."}
+
+
+def conversar(mensajes):
+    contenidos = []
+    for m in mensajes[-MAX_TURNOS:]:
+        texto = str(m.get("texto", ""))[:MAX_CARACTERES].strip()
+        rol = "model" if m.get("rol") == "asistente" else "user"
+        partes = []
+        if rol == "user" and m.get("imagen"):
+            img = _decodificar_imagen(m["imagen"])
+            if img:
+                partes.append(img)
+                texto = texto or "¿Tienen este producto? Búscalo en la web."
+        if texto:
+            partes.append(types.Part.from_text(text=texto))
+        if partes:
+            contenidos.append(types.Content(role=rol, parts=partes))
+    if not contenidos or contenidos[-1].role != "user":
+        raise ValueError("Falta el mensaje del cliente")
+
+    vistos = {}
+    busquedas = []  # (término, total) de cada búsqueda hecha
+    for _ in range(MAX_PASOS_HERRAMIENTAS + 1):
+        resp = cliente().models.generate_content(model=MODELO, contents=contenidos, config=CONFIG)
+        llamadas = resp.function_calls or []
+        if not llamadas:
+            break
+        contenidos.append(resp.candidates[0].content)  # conserva la firma de razonamiento de Gemini
+        partes = []
+        for fc in llamadas:
+            log.info("herramienta=%s args=%s", fc.name, dict(fc.args or {}))
+            partes.append(types.Part.from_function_response(
+                name=fc.name, id=fc.id, response={"resultado": ejecutar(fc.name, dict(fc.args or {}), vistos, busquedas)}))
+        contenidos.append(types.Content(role="user", parts=partes))
+
+    texto = (resp.text or "").strip() or (
+        "Disculpa, no pude responder eso ahora. Escríbenos por WhatsApp al +58 412-5937251 y te ayudamos.")
+
+    # Tarjetas: todas las opciones encontradas (hasta 6), con las que el asistente nombra primero
+    lista = list(vistos.values())
+    nombrados = [p for p in lista if _lo_nombra(texto, p["nombre"])]
+    productos = (nombrados + [p for p in lista if p not in nombrados])[:MAX_TARJETAS]
+    mas = None
+    con_resultados = [b for b in busquedas if b[1] > 0]
+    if con_resultados:
+        termino, total = max(con_resultados, key=lambda b: b[1])
+        if total > len(productos):
+            mas = {"total": total, "url": f"{tienda.SITE}/shop?search={quote(termino)}"}
+    return texto, [{k: p.get(k) for k in ("nombre", "url", "imagen", "precio_usd", "precio_bs",
+                                          "precio_antes_bs", "requiere_recipe")} for p in productos], mas
+
+
+def _decodificar_imagen(data_url):
+    """Convierte 'data:image/jpeg;base64,...' en una parte de imagen para Gemini."""
+    m = re.match(r"data:(image/[\w.+-]+);base64,(.+)$", str(data_url)[:MAX_IMAGEN_BYTES * 2], re.S)
+    if not m or m.group(1).lower() not in TIPOS_IMAGEN:
+        return None
+    try:
+        datos = base64.b64decode(m.group(2), validate=True)
+    except (ValueError, TypeError):
+        return None
+    if not datos or len(datos) > MAX_IMAGEN_BYTES:
+        return None
+    return types.Part.from_bytes(data=datos, mime_type=m.group(1).lower())
+
+
+def _lo_nombra(texto, nombre):
+    t = texto.lower()
+    palabras = [w for w in nombre.lower().split() if len(w) > 2][:2]
+    return bool(palabras) and all(w in t for w in palabras)
+
+
+# ---------- Límite simple por IP (evita abuso y gasto de API) ----------
+_hist_ip = defaultdict(deque)
+
+
+def excede_limite(ip):
+    ahora = time.time()
+    q = _hist_ip[ip]
+    while q and ahora - q[0] > 600:
+        q.popleft()
+    if len(q) >= LIMITE_POR_IP:
+        return True
+    q.append(ahora)
+    return False
+
+
+@app.post("/api/chat")
+def api_chat():
+    ip = (request.headers.get("X-Forwarded-For") or request.remote_addr or "").split(",")[0].strip()
+    if excede_limite(ip):
+        return jsonify(respuesta="Has enviado muchos mensajes seguidos. Espera unos minutos o escríbenos "
+                                 "por WhatsApp al +58 412-5937251.", productos=[]), 429
+    datos = request.get_json(silent=True) or {}
+    mensajes = datos.get("mensajes")
+    if not isinstance(mensajes, list) or not mensajes:
+        return jsonify(error="Formato inválido"), 400
+    try:
+        t0 = time.time()
+        texto, productos, mas = conversar(mensajes)
+        log.info("ok %.1fs productos=%d", time.time() - t0, len(productos))
+        return jsonify(respuesta=texto, productos=productos, mas=mas)
+    except ValueError as e:
+        return jsonify(error=str(e)), 400
+    except Exception:
+        log.exception("Error en el chat")
+        return jsonify(respuesta="Tuvimos un problema técnico. Escríbenos por WhatsApp al +58 412-5937251 "
+                                 "y te atendemos.", productos=[]), 200
+
+
+@app.get("/widget.js")
+def widget():
+    r = send_from_directory(app.static_folder, "widget.js", mimetype="application/javascript")
+    r.headers["Cache-Control"] = "public, max-age=300"
+    r.headers["Access-Control-Allow-Origin"] = "*"
+    return r
+
+
+@app.get("/")
+def demo():
+    return send_from_directory(app.static_folder, "demo.html")
+
+
+@app.get("/salud")
+def salud():
+    return {"ok": True, "modelo": MODELO}
+
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 8080)), debug=False)
