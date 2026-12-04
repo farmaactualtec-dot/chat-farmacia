@@ -78,11 +78,33 @@ def elegir_modelo():
         m = re.search(r"gemini-(\d+)(?:\.(\d+))?-flash", n)
         return (int(m.group(1)), int(m.group(2) or 0)) if m else (0, 0)
 
-    candidatos = [n for n in nombres if "flash" in n and not re.search(r"lite|preview|exp|tts|image|audio|live|8b|thinking", n)]
+    candidatos = [n for n in nombres if "flash" in n and not re.search(r"lite|preview|exp|tts|image|audio|live|8b|thinking|omni", n)]
     candidatos.sort(key=version, reverse=True)
+    global RESPALDOS
+    RESPALDOS = candidatos[1:5] + [n for n in nombres if "flash-lite" in n and "image" not in n][:1]
     MODELO = candidatos[0] if candidatos else (next((n for n in nombres if "flash" in n), None) or nombres[0])
-    log.info("Modelo elegido: %s (de %d disponibles)", MODELO, len(nombres))
+    log.info("Modelo elegido: %s; respaldos: %s", MODELO, RESPALDOS)
     return MODELO
+
+
+RESPALDOS = [m for m in os.environ.get("GEMINI_FALLBACKS", "").split(",") if m.strip()]
+
+
+def generar(contenidos):
+    """Llama a Gemini; si el modelo está saturado (503/429), prueba los de respaldo."""
+    ultimo = None
+    for m in [MODELO] + [r for r in RESPALDOS if r != MODELO]:
+        try:
+            return cliente().models.generate_content(model=m, contents=contenidos, config=CONFIG)
+        except Exception as e:
+            codigo = getattr(e, "code", None) or getattr(e, "status_code", None)
+            texto = str(e)
+            if codigo in (503, 429) or "UNAVAILABLE" in texto or "RESOURCE_EXHAUSTED" in texto or "high demand" in texto:
+                log.warning("Modelo %s saturado (%s); probando respaldo", m, codigo)
+                ultimo = e
+                continue
+            raise
+    raise ultimo
 
 
 # ---------- Herramientas que Gemini puede usar ----------
@@ -164,7 +186,7 @@ def conversar(mensajes):
     if MODELO == "auto":
         elegir_modelo()
     for _ in range(MAX_PASOS_HERRAMIENTAS + 1):
-        resp = cliente().models.generate_content(model=MODELO, contents=contenidos, config=CONFIG)
+        resp = generar(contenidos)
         llamadas = resp.function_calls or []
         if not llamadas:
             break
@@ -285,8 +307,9 @@ def diagnostico():
     except Exception as e:
         out["web"] = {"ok": False, "error": f"{type(e).__name__}: {str(e)[:200]}"}
     try:
-        r = cliente().models.generate_content(model=MODELO, contents="Responde solo: OK")
-        out["gemini"] = {"ok": True, "respuesta": (r.text or "")[:50]}
+        r = generar([types.Content(role="user", parts=[types.Part.from_text(text="Responde solo: OK")])])
+        out["gemini"] = {"ok": True, "respuesta": (r.text or "")[:50], "modelo_usado": getattr(r, "model_version", None)}
+        out["respaldos"] = RESPALDOS
     except Exception as e:
         out["gemini"] = {"ok": False, "error": f"{type(e).__name__}: {str(e)[:400]}"}
     return out
