@@ -54,7 +54,7 @@ def cliente():
     if _cliente is None:
         _cliente = genai.Client(
             api_key=os.environ["GEMINI_API_KEY"],
-            http_options=types.HttpOptions(timeout=18_000, retry_options=types.HttpRetryOptions(attempts=1)),
+            http_options=types.HttpOptions(timeout=15_000, retry_options=types.HttpRetryOptions(attempts=1)),
         )
     return _cliente
 
@@ -86,11 +86,12 @@ def elegir_modelo():
         m = re.search(r"gemini-(\d+)(?:\.(\d+))?-flash", n)
         return (int(m.group(1)), int(m.group(2) or 0)) if m else (0, 0)
 
-    candidatos = [n for n in nombres if "flash" in n and not re.search(r"lite|preview|exp|tts|image|audio|live|8b|thinking|omni", n)]
-    candidatos.sort(key=version, reverse=True)
+    excluir = r"preview|exp|tts|image|audio|live|8b|thinking|omni|gemini-2\."
+    flash = sorted([n for n in nombres if n.endswith("-flash") and not re.search(excluir, n)], key=version, reverse=True)
+    lite = sorted([n for n in nombres if n.endswith("-flash-lite") and not re.search(excluir, n)], key=version, reverse=True)
     global RESPALDOS
-    RESPALDOS = candidatos[1:5] + [n for n in nombres if "flash-lite" in n and "image" not in n][:1]
-    MODELO = candidatos[0] if candidatos else (next((n for n in nombres if "flash" in n), None) or nombres[0])
+    RESPALDOS = flash[1:4] + lite[:2]
+    MODELO = flash[0] if flash else (lite[0] if lite else nombres[0])
     log.info("Modelo elegido: %s; respaldos: %s", MODELO, RESPALDOS)
     return MODELO
 
@@ -99,16 +100,24 @@ RESPALDOS = [m for m in os.environ.get("GEMINI_FALLBACKS", "").split(",") if m.s
 
 
 def generar(contenidos):
-    """Llama a Gemini; si el modelo está saturado (503/429), prueba los de respaldo."""
+    """Llama a Gemini; si el modelo está saturado o no existe, prueba los de respaldo.
+    El modelo que responde pasa al frente de la lista para los próximos mensajes."""
+    global MODELO, RESPALDOS
     ultimo = None
-    for m in [MODELO] + [r for r in RESPALDOS if r != MODELO]:
+    orden = [MODELO] + [r for r in RESPALDOS if r != MODELO]
+    for m in orden:
         try:
-            return cliente().models.generate_content(model=m, contents=contenidos, config=CONFIG)
+            resp = cliente().models.generate_content(model=m, contents=contenidos, config=CONFIG)
+            if m != MODELO:
+                log.info("Modelo %s respondió; queda como principal (antes %s)", m, MODELO)
+                RESPALDOS = [MODELO] + [r for r in RESPALDOS if r != m]
+                MODELO = m
+            return resp
         except Exception as e:
             codigo = getattr(e, "code", None) or getattr(e, "status_code", None)
             texto = str(e)
-            if codigo in (503, 429, 504) or any(k in texto for k in ("UNAVAILABLE", "RESOURCE_EXHAUSTED", "high demand", "DEADLINE_EXCEEDED", "timed out", "Timeout")):
-                log.warning("Modelo %s saturado (%s); probando respaldo", m, codigo)
+            if codigo in (503, 429, 504, 404) or any(k in texto for k in ("UNAVAILABLE", "RESOURCE_EXHAUSTED", "high demand", "DEADLINE_EXCEEDED", "timed out", "Timeout", "NOT_FOUND")):
+                log.warning("Modelo %s no disponible (%s); probando respaldo", m, codigo)
                 ultimo = e
                 continue
             raise
@@ -305,7 +314,7 @@ def diagnostico():
     out = {"clave_configurada": bool(os.environ.get("GEMINI_API_KEY")), "respaldos": RESPALDOS}
     try:
         out["modelos_disponibles"] = modelos_disponibles()[:40]
-        out["modelo"] = elegir_modelo()
+        out["modelo"] = elegir_modelo() if MODELO == "auto" else MODELO
     except Exception as e:
         out["modelos_error"] = f"{type(e).__name__}: {str(e)[:300]}"
         out["modelo"] = MODELO
