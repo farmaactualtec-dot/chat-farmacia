@@ -87,7 +87,7 @@
   raiz.innerHTML = '<style>' + css + '</style>' +
     '<button class="btn" aria-label="Abrir chat de la farmacia"><span class="pt"></span>' + IC_CHAT + '<span class="tx">¿Te ayudo a buscar?</span></button>' +
     '<div class="panel" role="dialog" aria-label="Chat de Farmacia Actual">' +
-      '<div class="cab"><div class="av">' + IC_CHAT + '</div><div><b>Asistente Farmacia Actual</b><small>Medicamentos, precios y disponibilidad</small></div><button class="x" aria-label="Cerrar">×</button></div>' +
+      '<div class="cab"><div class="av">' + IC_CHAT + '</div><div><b>Dra. Daniela De Oliveira</b><small>Asistente virtual · Farmacia Actual</small></div><button class="x" aria-label="Cerrar">×</button></div>' +
       '<div class="msgs" aria-live="polite"></div>' +
       '<div class="prev"><img alt=""><span>Foto lista para enviar</span><button type="button">Quitar</button></div>' +
       '<form><button class="cam" type="button" aria-label="Enviar foto del producto" title="Enviar foto del producto">' + IC_CAM + '</button><input type="file" accept="image/*" hidden><input type="text" maxlength="600" placeholder="Escribe tu pregunta o envía una foto…" aria-label="Tu pregunta"><button class="env" type="submit" aria-label="Enviar">' + IC_ENV + '</button></form>' +
@@ -171,7 +171,7 @@
   }
   function pintarTodo() {
     msgs.innerHTML = "";
-    pintarMensaje("asistente", "¡Hola! 👋 Soy el asistente de Tu Farmacia Actual. Pregúntame si tenemos un medicamento, su precio o sus presentaciones y lo busco en la tienda. También puedes enviarme una foto de la caja 📷");
+    pintarMensaje("asistente", "¡Hola! 👋 Soy la Dra. Daniela De Oliveira, asistente virtual de Tu Farmacia Actual. Pregúntame si tenemos un medicamento, su precio o sus presentaciones y lo busco en la tienda. También puedes enviarme una foto de la caja 📷");
     if (!historial.length) {
       var ch = document.createElement("div");
       ch.className = "chips";
