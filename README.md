@@ -51,7 +51,7 @@ La clave de Gemini vive solo en Railway; nunca queda expuesta en la web.
 <script src="https://TU-APP.up.railway.app/widget.js" defer></script>
 ```
 
-4. Guarda. El botón «¿Te ayudo a buscar?» aparece abajo a la derecha en todas las páginas.
+4. Guarda. El botón «Habla con la doctora Daniela» aparece abajo a la derecha en todas las páginas.
 
 Opciones del script:
 - `data-posicion="izquierda"` lo pasa al lado izquierdo.

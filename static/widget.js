@@ -85,7 +85,7 @@
   host.id = "fa-chat";
   var raiz = host.attachShadow({ mode: "open" });
   raiz.innerHTML = '<style>' + css + '</style>' +
-    '<button class="btn" aria-label="Abrir chat de la farmacia"><span class="pt"></span>' + IC_CHAT + '<span class="tx">¿Te ayudo a buscar?</span></button>' +
+    '<button class="btn" aria-label="Habla con la doctora Daniela, asistente virtual de la farmacia"><span class="pt"></span>' + IC_CHAT + '<span class="tx">Habla con la doctora Daniela</span></button>' +
     '<div class="panel" role="dialog" aria-label="Chat de Farmacia Actual">' +
       '<div class="cab"><div class="av">' + IC_CHAT + '</div><div><b>Dra. Daniela De Oliveira</b><small>Asistente virtual · Farmacia Actual</small></div><button class="x" aria-label="Cerrar">×</button></div>' +
       '<div class="msgs" aria-live="polite"></div>' +
