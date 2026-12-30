@@ -83,3 +83,4 @@ No hace: diagnosticar, dar dosis, sugerir cambiar o suspender tratamientos, ni d
 quedan. Ante una emergencia, manda a la emergencia más cercana o al 911.
 
 Los mensajes no se guardan en el servidor; en los registros solo queda qué búsquedas hizo el asistente.
+- **`/diagnostico`** pide la cabecera `X-Diagnostico-Token` con el valor de la variable `DIAGNOSTICO_TOKEN`. Sin la variable está apagado (gasta una llamada a Gemini).
