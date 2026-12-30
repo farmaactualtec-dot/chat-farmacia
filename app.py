@@ -9,6 +9,7 @@ Rutas:
   GET  /salud      chequeo para Railway
 """
 import base64
+import hmac
 import logging
 import os
 import re
@@ -256,8 +257,18 @@ def _lo_nombra(texto, nombre):
 _hist_ip = defaultdict(deque)
 
 
+def ip_cliente():
+    """La ÚLTIMA de X-Forwarded-For, que la pone el proxy de Railway. La primera
+    la escribe quien llama: cambiándola en cada mensaje se saltaba el límite."""
+    partes = [p.strip() for p in (request.headers.get("X-Forwarded-For") or "").split(",") if p.strip()]
+    return partes[-1] if partes else (request.remote_addr or "?")
+
+
 def excede_limite(ip):
     ahora = time.time()
+    if len(_hist_ip) > 5000:  # que no crezca sin fin
+        for k in [k for k, v in list(_hist_ip.items()) if not v or ahora - v[-1] > 600]:
+            _hist_ip.pop(k, None)
     q = _hist_ip[ip]
     while q and ahora - q[0] > 600:
         q.popleft()
@@ -269,7 +280,7 @@ def excede_limite(ip):
 
 @app.post("/api/chat")
 def api_chat():
-    ip = (request.headers.get("X-Forwarded-For") or request.remote_addr or "").split(",")[0].strip()
+    ip = ip_cliente()
     if excede_limite(ip):
         return jsonify(respuesta="Has enviado muchos mensajes seguidos. Espera unos minutos o escríbenos "
                                  "por WhatsApp al +58 412-5937251.", productos=[]), 429
@@ -305,12 +316,19 @@ def demo():
 
 @app.get("/salud")
 def salud():
-    return {"ok": True, "modelo": MODELO, "clave_configurada": bool(os.environ.get("GEMINI_API_KEY"))}
+    return {"ok": True}
 
 
 @app.get("/diagnostico")
 def diagnostico():
-    """Prueba cada pieza por separado y dice cuál falla (sin exponer la clave)."""
+    """Prueba cada pieza por separado y dice cuál falla (sin exponer la clave).
+
+    Gasta una llamada a Gemini, así que pide DIAGNOSTICO_TOKEN en la cabecera
+    X-Diagnostico-Token. Sin la variable en Railway, está apagado."""
+    esperado = os.environ.get("DIAGNOSTICO_TOKEN", "").strip()
+    dado = request.headers.get("X-Diagnostico-Token") or ""
+    if not esperado or not hmac.compare_digest(dado.encode(), esperado.encode()):
+        return jsonify(error="No encontrado"), 404
     out = {"clave_configurada": bool(os.environ.get("GEMINI_API_KEY")), "respaldos": RESPALDOS}
     try:
         out["modelos_disponibles"] = modelos_disponibles()[:40]
