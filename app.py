@@ -15,6 +15,7 @@ import re
 import time
 from urllib.parse import quote
 from collections import defaultdict, deque
+from concurrent.futures import ThreadPoolExecutor
 
 from flask import Flask, jsonify, request, send_from_directory
 from flask_cors import CORS
@@ -107,7 +108,9 @@ def generar(contenidos):
     orden = [MODELO] + [r for r in RESPALDOS if r != MODELO]
     for m in orden:
         try:
-            resp = cliente().models.generate_content(model=m, contents=contenidos, config=CONFIG)
+            t0 = time.time()
+            resp = _llamar(m, contenidos)
+            log.info("gemini=%s %.1fs", m, time.time() - t0)
             if m != MODELO:
                 log.info("Modelo %s respondió; queda como principal (antes %s)", m, MODELO)
                 RESPALDOS = [MODELO] + [r for r in RESPALDOS if r != m]
@@ -156,6 +159,37 @@ CONFIG = types.GenerateContentConfig(
     max_output_tokens=2048,
     automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
 )
+
+
+# Razonamiento bajo = respuestas más rápidas. Si un modelo no lo acepta, se usa sin él.
+CONFIG_RAPIDA = CONFIG.model_copy(update={"thinking_config": types.ThinkingConfig(thinking_level="LOW")})
+_sin_nivel = set()
+
+
+def _llamar(modelo, contenidos):
+    if modelo not in _sin_nivel:
+        try:
+            return cliente().models.generate_content(model=modelo, contents=contenidos, config=CONFIG_RAPIDA)
+        except Exception as e:
+            if getattr(e, "code", None) != 400 or "thinking" not in str(e).lower():
+                raise
+            _sin_nivel.add(modelo)
+    return cliente().models.generate_content(model=modelo, contents=contenidos, config=CONFIG)
+
+
+def _precargar(llamadas):
+    """Busca a la vez todo lo que pidió Gemini; queda en caché y luego se lee en orden."""
+    terminos = [str((fc.args or {}).get("termino", "")) for fc in llamadas if fc.name == "buscar_productos"]
+    if len(terminos) < 2:
+        return
+
+    def una(t):
+        try:
+            tienda.buscar(t)
+        except Exception as e:
+            log.warning("Precarga %s falló: %s", t, e)
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        list(ex.map(una, terminos))
 
 
 def ejecutar(nombre, args, vistos, busquedas):
@@ -210,6 +244,7 @@ def conversar(mensajes):
         if not llamadas:
             break
         contenidos.append(resp.candidates[0].content)  # conserva la firma de razonamiento de Gemini
+        _precargar(llamadas)
         partes = []
         for fc in llamadas:
             log.info("herramienta=%s args=%s", fc.name, dict(fc.args or {}))
