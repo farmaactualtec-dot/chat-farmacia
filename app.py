@@ -28,7 +28,7 @@ from prompt import INSTRUCCIONES
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("chat")
 
-MODELO_PREFERIDO = os.environ.get("GEMINI_MODEL", "")  # vacío = elegir solo el Flash más nuevo disponible
+MODELO_PREFERIDO = os.environ.get("GEMINI_MODEL", "")  # vacío = elegir solo el Flash-Lite más nuevo disponible
 MODELO = MODELO_PREFERIDO or "auto"
 MAX_TURNOS = 12            # mensajes de historial que se envían a Gemini
 MAX_CARACTERES = 600       # por mensaje del cliente
@@ -76,7 +76,7 @@ def modelos_disponibles():
 
 
 def elegir_modelo():
-    """El Flash estable más nuevo (sin 'lite', 'preview', 'exp', 'tts', 'image')."""
+    """El Flash-Lite estable más nuevo, con los Flash de respaldo (sin 'preview', 'exp', 'tts', 'image')."""
     global MODELO
     if MODELO_PREFERIDO:
         MODELO = MODELO_PREFERIDO
@@ -91,8 +91,9 @@ def elegir_modelo():
     flash = sorted([n for n in nombres if n.endswith("-flash") and not re.search(excluir, n)], key=version, reverse=True)
     lite = sorted([n for n in nombres if n.endswith("-flash-lite") and not re.search(excluir, n)], key=version, reverse=True)
     global RESPALDOS
-    RESPALDOS = flash[1:4] + lite[:2]
-    MODELO = flash[0] if flash else (lite[0] if lite else nombres[0])
+    # Primero el liviano: acierta igual y no se satura; los grandes quedan de respaldo (máx. 3 para no hacer esperar)
+    orden = lite[:1] + flash[:1] + lite[1:2] + flash[1:2] or nombres[:1]
+    MODELO, RESPALDOS = orden[0], orden[1:]
     log.info("Modelo elegido: %s; respaldos: %s", MODELO, RESPALDOS)
     return MODELO
 
