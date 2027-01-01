@@ -90,7 +90,7 @@
       '<div class="cab"><div class="av">' + IC_CHAT + '</div><div><b>Dra. Daniela De Oliveira</b><small>Asistente virtual · Farmacia Actual</small></div><button class="x" aria-label="Cerrar">×</button></div>' +
       '<div class="msgs" aria-live="polite"></div>' +
       '<div class="prev"><img alt=""><span>Foto lista para enviar</span><button type="button">Quitar</button></div>' +
-      '<form><button class="cam" type="button" aria-label="Enviar foto del producto" title="Enviar foto del producto">' + IC_CAM + '</button><input type="file" accept="image/*" hidden><input type="text" maxlength="600" placeholder="Escribe tu pregunta o envía una foto…" aria-label="Tu pregunta"><button class="env" type="submit" aria-label="Enviar">' + IC_ENV + '</button></form>' +
+      '<form><button class="cam" type="button" aria-label="Enviar foto del producto" title="Enviar foto del producto">' + IC_CAM + '</button><input type="file" accept="image/*" hidden><input type="text" maxlength="600" placeholder="¿Qué medicamento buscas?" aria-label="Tu pregunta"><button class="env" type="submit" aria-label="Enviar">' + IC_ENV + '</button></form>' +
       '<div class="pie">Información general: no sustituye la consulta con tu médico. ¿Prefieres una persona? <a href="' + WA + '" target="_blank" rel="noopener">WhatsApp</a></div>' +
     '</div>';
   document.body.appendChild(host);
@@ -171,7 +171,7 @@
   }
   function pintarTodo() {
     msgs.innerHTML = "";
-    pintarMensaje("asistente", "¡Hola! 👋 Soy la Dra. Daniela De Oliveira, asistente virtual de Tu Farmacia Actual. Pregúntame si tenemos un medicamento, su precio o sus presentaciones y lo busco en la tienda. También puedes enviarme una foto de la caja 📷");
+    pintarMensaje("asistente", "¡Hola! 👋 Soy la Dra. Daniela De Oliveira, asistente virtual de Tu Farmacia Actual. Escríbeme el medicamento que buscas y te digo si lo tenemos. Si no recuerdas bien el nombre, escríbelo como te suene o envíame una foto de la caja 📷");
     if (!historial.length) {
       var ch = document.createElement("div");
       ch.className = "chips";

@@ -54,7 +54,7 @@ def cliente():
     if _cliente is None:
         _cliente = genai.Client(
             api_key=os.environ["GEMINI_API_KEY"],
-            http_options=types.HttpOptions(timeout=15_000, retry_options=types.HttpRetryOptions(attempts=1)),
+            http_options=types.HttpOptions(timeout=12_000, retry_options=types.HttpRetryOptions(attempts=1)),
         )
     return _cliente
 
@@ -152,8 +152,8 @@ HERRAMIENTAS = [types.Tool(function_declarations=[
 CONFIG = types.GenerateContentConfig(
     system_instruction=INSTRUCCIONES,
     tools=HERRAMIENTAS,
-    temperature=0.3,
-    max_output_tokens=800,
+    temperature=0.1,
+    max_output_tokens=2048,
     automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
 )
 
@@ -163,13 +163,15 @@ def ejecutar(nombre, args, vistos, busquedas):
     try:
         if nombre == "buscar_productos":
             res = tienda.buscar(str(args.get("termino", "")))
-            busquedas.append((res["termino"], res["total"]))
+            busquedas.append((res["termino"], res["total"], {p["url"] for p in res["productos"]}))
             for p in res["productos"]:
                 vistos.setdefault(p["url"], p)
+            ids = {url: i for i, url in enumerate(vistos, 1)}
             # A Gemini le basta un resumen; las fotos van directo al widget
             return {"total": res["total"], "productos": [
-                {k: p.get(k) for k in ("nombre", "url", "precio_usd", "precio_bs", "precio_antes_bs",
-                                       "categorias", "principio_activo", "requiere_recipe")}
+                {"id": ids[p["url"]], "coincide_con_lo_buscado": tienda.coincide(res["termino"], p),
+                 **{k: p.get(k) for k in ("nombre", "url", "precio_usd", "precio_bs", "precio_antes_bs",
+                                          "categorias", "principio_activo", "requiere_recipe")}}
                 for p in res["productos"]
             ]}
         if nombre == "ver_producto":
@@ -215,21 +217,39 @@ def conversar(mensajes):
                 name=fc.name, id=fc.id, response={"resultado": ejecutar(fc.name, dict(fc.args or {}), vistos, busquedas)}))
         contenidos.append(types.Content(role="user", parts=partes))
 
-    texto = (resp.text or "").strip() or (
+    texto, elegidos = separar_tarjetas(resp.text or "")
+    texto = texto or (
         "Disculpa, no pude responder eso ahora. Escríbenos por WhatsApp al +58 412-5937251 y te ayudamos.")
 
-    # Tarjetas: todas las opciones encontradas (hasta 6), con las que el asistente nombra primero
+    # Tarjetas: solo las que el asistente eligió. Si no lo indicó, las que nombra en el texto.
     lista = list(vistos.values())
-    nombrados = [p for p in lista if _lo_nombra(texto, p["nombre"])]
-    productos = (nombrados + [p for p in lista if p not in nombrados])[:MAX_TARJETAS]
+    if elegidos is None:
+        productos = [p for p in lista if _lo_nombra(texto, p["nombre"])][:MAX_TARJETAS]
+    else:
+        productos = [lista[i - 1] for i in elegidos if 1 <= i <= len(lista)][:MAX_TARJETAS]
     mas = None
-    con_resultados = [b for b in busquedas if b[1] > 0]
-    if con_resultados:
-        termino, total = max(con_resultados, key=lambda b: b[1])
+    # «Ver los N resultados» solo cuando el chat se llenó y la búsqueda es la de esas tarjetas
+    urls = {p["url"] for p in productos}
+    con_resultados = [b for b in busquedas if urls and urls <= b[2]]
+    if con_resultados and len(productos) == MAX_TARJETAS:
+        termino, total, _ = con_resultados[-1]
         if total > len(productos):
             mas = {"total": total, "url": f"{tienda.SITE}/shop?search={quote(termino)}"}
     return texto, [{k: p.get(k) for k in ("nombre", "url", "imagen", "precio_usd", "precio_bs",
                                           "precio_antes_bs", "requiere_recipe")} for p in productos], mas
+
+
+def separar_tarjetas(texto):
+    """Quita la línea final «TARJETAS: 1, 3» y devuelve (texto, ids). ids es None si no vino la línea."""
+    ids = None
+    lineas = []
+    for linea in texto.splitlines():
+        m = re.match(r"[\s*_`]*TARJETAS[\s*_`]*:(.*)$", linea, re.I)
+        if m:
+            ids = list(dict.fromkeys(int(n) for n in re.findall(r"\d+", m.group(1))))
+        else:
+            lineas.append(linea)
+    return "\n".join(lineas).strip(), ids
 
 
 def _decodificar_imagen(data_url):

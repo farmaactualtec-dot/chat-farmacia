@@ -13,7 +13,9 @@ import json
 import os
 import re
 import time
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
+from difflib import SequenceMatcher
 
 import requests
 from bs4 import BeautifulSoup
@@ -60,7 +62,28 @@ def _es_con_recipe(*textos):
     return any(p in t for p in ("con récipe", "con recipe", "psicotr", "con receta"))
 
 
-def buscar(termino: str, limite: int = 8) -> dict:
+def _fonetico(texto):
+    """Forma simplificada para comparar palabras mal escritas (lozartan = losartan, bentolin = ventolin)."""
+    t = unicodedata.normalize("NFD", (texto or "").lower())
+    t = "".join(c for c in t if not unicodedata.combining(c))
+    for a, b in (("ph", "f"), ("h", ""), ("v", "b"), ("z", "s"), ("ce", "se"), ("ci", "si"),
+                 ("qu", "k"), ("c", "k"), ("y", "i"), ("x", "s")):
+        t = t.replace(a, b)
+    return re.sub(r"(.)\1+", r"\1", t)
+
+
+def coincide(termino, producto):
+    """¿El producto se parece de verdad a lo buscado? El buscador de la web es tolerante y a veces
+    devuelve cosas que no tienen nada que ver (bentolin -> Differin)."""
+    buscadas = [w for w in re.findall(r"[a-z]{4,}", _fonetico(termino))]
+    if not buscadas:
+        return True
+    texto = f"{producto.get('nombre') or ''} {producto.get('principio_activo') or ''}"
+    palabras = re.findall(r"[a-z]{3,}", _fonetico(texto))
+    return any(b in p or SequenceMatcher(None, b, p).ratio() > 0.8 for b in buscadas for p in palabras)
+
+
+def buscar(termino: str, limite: int = 12) -> dict:
     """Busca en la tienda en línea como lo haría un cliente.
 
     1) Página de resultados /shop?search= (busca por nombre y por principio activo).
